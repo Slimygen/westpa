@@ -3,13 +3,14 @@ from itertools import chain
 from operator import attrgetter
 from typing import NamedTuple
 
+import subprocess as sub
+import os
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import networkx as nx
 import numpy as np
 import pygraphviz as pgv
 from matplotlib.ticker import MaxNLocator
-
 from .._data_manager import DataManager
 
 
@@ -418,6 +419,10 @@ class TrajectoryTree:
 
         """
         return TrajectoryTreeView(self, **kwargs)
+
+    def view_streamlit(self):
+        dirname = os.path.dirname(os.path.realpath(__file__))
+        return sub.Popen(['python', '-m', 'streamlit', 'run', os.path.join(dirname, 'trajtree_view_streamlit.py'), self.datafile])
 
     def __repr__(self):
         return f'<{type(self).__name__} with {self.n_iters} iterations at {hex(id(self))}>'

@@ -1,0 +1,190 @@
+import streamlit as st
+import numpy as np
+import westpa.api as we
+import networkx as nx
+from matplotlib import colormaps
+import sys
+
+
+def convert_prob(weight, temperature, prob_unit):
+    if prob_unit == 'kcal/mol':
+        return (-1.987204259e-3) * temperature * np.log(weight)
+    if prob_unit == 'kT':
+        return -np.log(weight)
+    return weight
+
+
+# {SegmentPointer(n_iter=1, seg_id=0): (912.2, 666.0), SegmentPointer(n_iter=1, seg_id=1): (6011.2, 666.0)
+
+if __name__ == '__main__':
+    st.set_page_config(layout='wide')
+    traj_tree = we.TrajectoryTree(sys.argv[1])
+    render_tree = st.sidebar.button('Render Tree')
+    num_its_show = st.sidebar.number_input(
+        'Number of Iterations to Show', min_value=1, max_value=traj_tree.n_iters, value=min(10, traj_tree.n_iters)
+    )
+    starting_iteration = st.sidebar.select_slider(
+        'Starting Iteration', range(1, (traj_tree.n_iters - num_its_show) + 2), ((traj_tree.n_iters - num_its_show) + 1)
+    )
+    iterations = [starting_iteration, starting_iteration + num_its_show - 1]
+    color_by = st.sidebar.selectbox('Color By', ['Weight', 'Pcoord', 'Correlation', 'Parents'], 0)
+    if (color_by == 'Correlation') or (color_by == 'Parents'):
+        cmap_str = st.sidebar.selectbox('Colormap', list(colormaps.keys()), 84)
+    else:
+        cmap_str = st.sidebar.selectbox('Colormap', list(colormaps.keys()), 3)
+    cmap = colormaps[cmap_str]
+    pcoord_num_dim = len(traj_tree.get_segment(1, 0).pcoord[-1])
+    color_num = 3
+    if color_by == 'Pcoord':
+        color_dim = st.sidebar.selectbox('Pcoord Dimension to Color By', list(range(pcoord_num_dim)))
+        color_num += color_dim + 1
+    elif color_by == 'Correlation':
+        tau = st.sidebar.number_input('Tau (ps)', value=100.0)
+        correlation_length = st.sidebar.number_input('Correlation Length (ps)', value=500.0)
+        num_look_back = int(correlation_length / tau)
+        color_iteration = st.sidebar.number_input(
+            'Which Iteration is Being Colored?', min_value=iterations[0], max_value=iterations[1], value=iterations[1]
+        )
+        color_num += pcoord_num_dim + 1
+    elif color_by == 'Parents':
+        parent_iteration = st.sidebar.number_input(
+            'Which Iteration are the Parents in?', min_value=1, max_value=iterations[1], value=1
+        )
+        color_num += pcoord_num_dim + 1
+    prob_unit = st.sidebar.selectbox('Probability Unit', ['kcal/mol', 'kT', 'Weight'])
+    temperature = st.sidebar.number_input('Temperature', min_value=0.0, value=298.0)
+    if render_tree:
+        G = traj_tree.to_networkx(first_iter=iterations[0], last_iter=iterations[1], stride=1, roots=None, copy=True)
+        layout = nx.nx_pydot.pydot_layout(G, prog='dot')
+        series = []
+        data_dict = {}
+        lowest_color_value = 0.0
+        highest_color_value = 0.0
+        if color_by == 'Correlation':
+            color_lists = [[]]
+        if color_by == 'Parents':
+            color_lists = [[]]
+            parent_list = []
+        first_iter = True
+        for key, value in layout.items():
+            curr_seg = traj_tree.get_segment(key.n_iter, key.seg_id)
+            prob = convert_prob(curr_seg.weight, temperature, prob_unit)
+            pcoord_list = [float(i) for i in curr_seg.pcoord[-1]]
+            corr_group_num = None
+            if color_by == 'Parents':
+                if key.n_iter >= parent_iteration:
+                    num_parents = key.n_iter - parent_iteration
+                    curr_seg_list = [curr_seg]
+                    curr_key_list = [key]
+                    for i in range(num_parents):
+                        curr_seg_list.append(traj_tree.parent(curr_seg_list[-1]))
+                        curr_key_list.append(
+                            we.analysis.trajtree.SegmentPointer(curr_seg_list[-1].n_iter, curr_seg_list[-1].seg_id)
+                        )
+                    not_already_present = True
+                    for i in range(len(parent_list)):
+                        if curr_key_list[-1] == parent_list[i]:
+                            not_already_present = False
+                            corr_group_num = i + 1
+                            color_lists[i + 1].append(key)
+                            break
+                    if not_already_present:
+                        color_lists.append([])
+                        color_lists[-1].append(key)
+                        corr_group_num = len(color_lists) - 1
+                        parent_list.append(curr_key_list[-1])
+            if color_by == 'Correlation':
+                if key.n_iter == color_iteration:
+                    not_already_present = True
+                    for i in range(1, len(color_lists)):
+                        com_seg = traj_tree.get_segment(color_lists[i][0].n_iter, color_lists[i][0].seg_id)
+                        com_seg_list = [com_seg]
+                        com_key_list = [color_lists[i][0]]
+                        curr_seg_list = [curr_seg]
+                        curr_key_list = [key]
+                        for _ in range(min(num_look_back, key.n_iter - 1)):
+                            com_seg_list.append(traj_tree.parent(com_seg_list[-1]))
+                            com_key_list.append(
+                                we.analysis.trajtree.SegmentPointer(com_seg_list[-1].n_iter, com_seg_list[-1].seg_id)
+                            )
+                            curr_seg_list.append(traj_tree.parent(curr_seg_list[-1]))
+                            curr_key_list.append(
+                                we.analysis.trajtree.SegmentPointer(curr_seg_list[-1].n_iter, curr_seg_list[-1].seg_id)
+                            )
+                        for j in curr_key_list:
+                            if j in com_key_list:
+                                not_already_present = False
+                                corr_group_num = i
+                                color_lists[i].append(key)
+                                break
+                        if not not_already_present:
+                            break
+                    if not_already_present:
+                        color_lists.append([])
+                        color_lists[-1].append(key)
+                        corr_group_num = len(color_lists) - 1
+                else:
+                    color_lists[0].append(key)
+            data_dict[key] = [value[0], key.n_iter, key.seg_id, prob] + pcoord_list + [corr_group_num]
+            if data_dict[key][color_num] is not None:
+                if first_iter:
+                    lowest_color_value = data_dict[key][color_num]
+                    highest_color_value = data_dict[key][color_num]
+                    first_iter = False
+                elif data_dict[key][color_num] < lowest_color_value:
+                    lowest_color_value = data_dict[key][color_num]
+                elif data_dict[key][color_num] > highest_color_value:
+                    highest_color_value = data_dict[key][color_num]
+            series.append({'type': 'scatter', 'z': 3, 'colorby': 'data', 'color': 'black', 'data': [data_dict[key]]})
+        for i in G.edges:
+            series.append({'type': 'line', 'z': 2, 'colorby': 'data', 'color': 'black', 'data': [data_dict[i[0]], data_dict[i[1]]]})
+        color_limit_step = (highest_color_value - lowest_color_value) / 100.0
+        color_limit_range = np.arange(lowest_color_value, highest_color_value + (color_limit_step / 2.0), color_limit_step)
+        coloring_limits = st.sidebar.select_slider(
+            'Coloring Unit Range', color_limit_range, (color_limit_range[0], color_limit_range[-1]), on_change='ignore'
+        )
+        v1 = '{@[1]}'
+        v2 = '{@[2]}'
+        v3 = '{@[3]}'
+        tooltip_str = f'Iteration: {v1}<br/>Segment ID: {v2}<br/>Probability: {v3} ({prob_unit})<br/>Pcoord:'
+        for i in range(pcoord_num_dim):
+            vn = '{' + f'@[{i + 4}]' + '}'
+            tooltip_str += f'<br/>    Dimension {i}: {vn}'
+        if (color_by == 'Correlation') or (color_by == 'Parents'):
+            vc = '{' + f'@[{color_num}]' + '}'
+            tooltip_str += f'<br/>Coloring Group: {vc}'
+        colors = []
+        color_range = np.arange(0.0, 1.025, 0.05)
+        for i in color_range:
+            color_tuple = cmap(i)
+            colors.append(
+                f'rgba({int(color_tuple[0] * 255)},{int(color_tuple[1] * 255)},{int(color_tuple[2] * 255)},{color_tuple[3]})'
+            )
+        st.echarts_chart(
+            {
+                'xAxis': {'show': False},
+                'yAxis': {
+                    'type': 'value',
+                    'name': 'WE Iteration',
+                    'nameLocation': 'center',
+                    'min': iterations[0],
+                    'max': iterations[1],
+                },
+                'visualMap': {
+                    'min': coloring_limits[0],
+                    'max': coloring_limits[1],
+                    'orient': 'vertical',
+                    'right': 10,
+                    'itemHeight': 240,
+                    'itemWidth': 40,
+                    'precision': 2,
+                    'dimension': color_num,
+                    'inRange': {'color': colors},
+                },
+                'tooltip': {'formatter': tooltip_str},
+                'series': series,
+            },
+            width='stretch',
+            height='stretch',
+        )
+    traj_tree.close()
