@@ -20,13 +20,14 @@ if __name__ == '__main__':
     st.set_page_config(layout='wide')
     traj_tree = we.TrajectoryTree(sys.argv[1])
     render_tree = st.sidebar.button('Render Tree')
-    num_its_show = st.sidebar.number_input(
-        'Number of Iterations to Show', min_value=1, max_value=traj_tree.n_iters, value=min(10, traj_tree.n_iters)
+    final_iteration = st.sidebar.number_input('Final Iteration', min_value=1, max_value=traj_tree.n_iters, value=traj_tree.n_iters)
+    starting_iteration = st.sidebar.number_input(
+        'Starting Iteration', min_value=1, max_value=final_iteration, value=max(final_iteration - 9, 1)
     )
-    starting_iteration = st.sidebar.select_slider(
-        'Starting Iteration', range(1, (traj_tree.n_iters - num_its_show) + 2), ((traj_tree.n_iters - num_its_show) + 1)
+    iterations = [starting_iteration, starting_iteration + final_iteration - 1]
+    offset = st.sidebar.number_input(
+        'Offset for Reading in Iterations', min_value=1, max_value=max(1, iterations[1] - iterations[0]), value=1
     )
-    iterations = [starting_iteration, starting_iteration + num_its_show - 1]
     color_by = st.sidebar.selectbox('Color By', ['Weight', 'Pcoord', 'Correlation', 'Parents'], 0)
     if (color_by == 'Correlation') or (color_by == 'Parents'):
         cmap_str = st.sidebar.selectbox('Colormap', list(colormaps.keys()), 84)
@@ -54,7 +55,15 @@ if __name__ == '__main__':
     prob_unit = st.sidebar.selectbox('Probability Unit', ['kcal/mol', 'kT', 'Weight'])
     temperature = st.sidebar.number_input('Temperature', min_value=0.0, value=298.0)
     if render_tree:
-        G = traj_tree.to_networkx(first_iter=iterations[0], last_iter=iterations[1], stride=1, roots=None, copy=True)
+        G = traj_tree.to_networkx(first_iter=iterations[0], last_iter=iterations[1], stride=offset, roots=None, copy=True)
+        if not G.edges:
+            for i in G.nodes:
+                curr_seg = traj_tree.get_segment(i.n_iter, i.seg_id)
+                parent_seg = traj_tree.parent(curr_seg, offset)
+                if parent_seg:
+                    parent_key = we.analysis.trajtree.SegmentPointer(parent_seg.n_iter, parent_seg.seg_id)
+                    if parent_key in G.nodes:
+                        G.add_edge(i, parent_key)
         layout = nx.nx_pydot.pydot_layout(G, prog='dot')
         series = []
         data_dict = {}
@@ -154,7 +163,7 @@ if __name__ == '__main__':
             vc = '{' + f'@[{color_num}]' + '}'
             tooltip_str += f'<br/>Coloring Group: {vc}'
         colors = []
-        color_range = np.arange(0.0, 1.025, 0.05)
+        color_range = np.arange(0.0, 1.005, 0.01)
         for i in color_range:
             color_tuple = cmap(i)
             colors.append(
