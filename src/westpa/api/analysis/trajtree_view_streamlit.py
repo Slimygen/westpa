@@ -55,8 +55,12 @@ if __name__ == '__main__':
     prob_unit = st.sidebar.selectbox('Probability Unit', ['kcal/mol', 'kT', 'Weight'])
     temperature = st.sidebar.number_input('Temperature', min_value=0.0, value=298.0)
     if render_tree:
+        prog_bar = st.progress(0, text='Loading Data From HDF5 File')
         G = traj_tree.to_networkx(first_iter=iterations[0], last_iter=iterations[1], stride=offset, roots=None, copy=True)
+        prog_num = 0
+        total_num = float(len(G.edges) + len(G.nodes))
         if not G.edges:
+            total_num += len(G.nodes)
             for i in G.nodes:
                 curr_seg = traj_tree.get_segment(i.n_iter, i.seg_id)
                 parent_seg = traj_tree.parent(curr_seg, offset)
@@ -64,6 +68,9 @@ if __name__ == '__main__':
                     parent_key = we.analysis.trajtree.SegmentPointer(parent_seg.n_iter, parent_seg.seg_id)
                     if parent_key in G.nodes:
                         G.add_edge(i, parent_key)
+                        total_num += 1
+                prog_num += 1
+                prog_bar.progress(prog_num / total_num, text='Loading Data From HDF5 File')
         layout = nx.nx_pydot.pydot_layout(G, prog='dot')
         series = []
         data_dict = {}
@@ -86,10 +93,13 @@ if __name__ == '__main__':
                     curr_seg_list = [curr_seg]
                     curr_key_list = [key]
                     for i in range(num_parents):
-                        curr_seg_list.append(traj_tree.parent(curr_seg_list[-1]))
-                        curr_key_list.append(
-                            we.analysis.trajtree.SegmentPointer(curr_seg_list[-1].n_iter, curr_seg_list[-1].seg_id)
-                        )
+                        try:
+                            new_seg = traj_tree.parent(curr_seg_list[-1])
+                            new_key = we.analysis.trajtree.SegmentPointer(new_seg.n_iter, new_seg.seg_id)
+                        except AttributeError:
+                            break
+                        curr_seg_list.append(new_seg)
+                        curr_key_list.append(new_key)
                     not_already_present = True
                     for i in range(len(parent_list)):
                         if curr_key_list[-1] == parent_list[i]:
@@ -145,8 +155,12 @@ if __name__ == '__main__':
                 elif data_dict[key][color_num] > highest_color_value:
                     highest_color_value = data_dict[key][color_num]
             series.append({'type': 'scatter', 'z': 3, 'colorby': 'data', 'color': 'black', 'data': [data_dict[key]]})
+            prog_num += 1
+            prog_bar.progress(prog_num / total_num, text='Loading Data From HDF5 File')
         for i in G.edges:
             series.append({'type': 'line', 'z': 2, 'colorby': 'data', 'color': 'black', 'data': [data_dict[i[0]], data_dict[i[1]]]})
+            prog_num += 1
+            prog_bar.progress(prog_num / total_num, text='Loading Data From HDF5 File')
         color_limit_step = (highest_color_value - lowest_color_value) / 100.0
         color_limit_range = np.arange(lowest_color_value, highest_color_value + (color_limit_step / 2.0), color_limit_step)
         coloring_limits = st.sidebar.select_slider(
@@ -169,6 +183,7 @@ if __name__ == '__main__':
             colors.append(
                 f'rgba({int(color_tuple[0] * 255)},{int(color_tuple[1] * 255)},{int(color_tuple[2] * 255)},{color_tuple[3]})'
             )
+        prog_bar.empty()
         st.echarts_chart(
             {
                 'xAxis': {'show': False},
