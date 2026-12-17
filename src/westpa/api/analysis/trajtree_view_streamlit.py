@@ -18,23 +18,25 @@ def convert_prob(weight, temperature, prob_unit):
 
 if __name__ == '__main__':
     st.set_page_config(layout='wide')
-    traj_tree = we.TrajectoryTree(sys.argv[1])
+    traj_tree = we.TrajectoryTree(sys.argv[1], load_auxdata=True)
     render_tree = st.sidebar.button('Render Tree')
     final_iteration = st.sidebar.number_input('Final Iteration', min_value=1, max_value=traj_tree.n_iters, value=traj_tree.n_iters)
     starting_iteration = st.sidebar.number_input(
         'Starting Iteration', min_value=1, max_value=final_iteration, value=max(final_iteration - 9, 1)
     )
-    iterations = [starting_iteration, starting_iteration + final_iteration - 1]
+    iterations = [starting_iteration, final_iteration]
     offset = st.sidebar.number_input(
         'Offset for Reading in Iterations', min_value=1, max_value=max(1, iterations[1] - iterations[0]), value=1
     )
-    color_by = st.sidebar.selectbox('Color By', ['Weight', 'Pcoord', 'Correlation', 'Parents'], 0)
+    pcoord_data = traj_tree.get_segment(1, 0).pcoord
+    num_frames = len(pcoord_data)
+    pcoord_num_dim = len(pcoord_data[-1])
+    color_by = st.sidebar.selectbox('Color By', ['Weight', 'Pcoord', 'Auxdata', 'Correlation', 'Parents'], 0)
     if (color_by == 'Correlation') or (color_by == 'Parents'):
         cmap_str = st.sidebar.selectbox('Colormap', list(colormaps.keys()), 84)
     else:
         cmap_str = st.sidebar.selectbox('Colormap', list(colormaps.keys()), 3)
     cmap = colormaps[cmap_str]
-    pcoord_num_dim = len(traj_tree.get_segment(1, 0).pcoord[-1])
     color_num = 3
     if color_by == 'Pcoord':
         color_dim = st.sidebar.selectbox('Pcoord Dimension to Color By', list(range(pcoord_num_dim)))
@@ -52,8 +54,20 @@ if __name__ == '__main__':
             'Which Iteration are the Parents in?', min_value=1, max_value=iterations[1], value=1
         )
         color_num += pcoord_num_dim + 1
+    elif color_by == 'Auxdata':
+        auxdata_colorby = st.sidebar.selectbox('What Auxdata to Color By', list(traj_tree.get_segment(1, 0).data.keys()), 0)
+        auxdata_frame = st.sidebar.selectbox('Sub Tau Frame to Color Auxdata By', list(range(num_frames)), num_frames - 1)
+        auxdata_colorby_shape = traj_tree.get_segment(1, 0).data[auxdata_colorby].shape
+        num_extra_dims = len(auxdata_colorby_shape) - 1
+        auxdata_extra_color_dims = []
+        for i in range(num_extra_dims):
+            auxdata_extra_color_dims.append(
+                st.sidebar.selectbox(f'{auxdata_colorby} Dimension {i} to Color By', list(range(auxdata_colorby_shape[i + 1])))
+            )
+        color_num += pcoord_num_dim + 1
     prob_unit = st.sidebar.selectbox('Probability Unit', ['kcal/mol', 'kT', 'Weight'])
     temperature = st.sidebar.number_input('Temperature', min_value=0.0, value=298.0)
+    pcoord_frame = st.sidebar.selectbox('Sub Tau Frame to Display Pcoord Data', list(range(num_frames)), num_frames - 1)
     if render_tree:
         prog_bar = st.progress(0, text='Loading Data From HDF5 File')
         G = traj_tree.to_networkx(first_iter=iterations[0], last_iter=iterations[1], stride=offset, roots=None, copy=True)
@@ -85,8 +99,13 @@ if __name__ == '__main__':
         for key, value in layout.items():
             curr_seg = traj_tree.get_segment(key.n_iter, key.seg_id)
             prob = convert_prob(curr_seg.weight, temperature, prob_unit)
-            pcoord_list = [float(i) for i in curr_seg.pcoord[-1]]
+            pcoord_list = [float(i) for i in curr_seg.pcoord[pcoord_frame]]
             corr_group_num = None
+            if color_by == 'Auxdata':
+                corr_group_num = curr_seg.data[auxdata_colorby]
+                for i in auxdata_extra_color_dims:
+                    corr_group_num = corr_group_num[:, i]
+                corr_group_num = float(corr_group_num[auxdata_frame])
             if color_by == 'Parents':
                 if key.n_iter >= parent_iteration:
                     num_parents = key.n_iter - parent_iteration
@@ -122,14 +141,21 @@ if __name__ == '__main__':
                         curr_seg_list = [curr_seg]
                         curr_key_list = [key]
                         for _ in range(min(num_look_back, key.n_iter - 1)):
-                            com_seg_list.append(traj_tree.parent(com_seg_list[-1]))
-                            com_key_list.append(
-                                we.analysis.trajtree.SegmentPointer(com_seg_list[-1].n_iter, com_seg_list[-1].seg_id)
-                            )
-                            curr_seg_list.append(traj_tree.parent(curr_seg_list[-1]))
-                            curr_key_list.append(
-                                we.analysis.trajtree.SegmentPointer(curr_seg_list[-1].n_iter, curr_seg_list[-1].seg_id)
-                            )
+                            try:
+                                com_seg_par = traj_tree.parent(com_seg_list[-1])
+                                com_seg_par_key = we.analysis.trajtree.SegmentPointer(
+                                    com_seg_list[-1].n_iter, com_seg_list[-1].seg_id
+                                )
+                                curr_seg_par = traj_tree.parent(curr_seg_list[-1])
+                                curr_seg_par_key = we.analysis.trajtree.SegmentPointer(
+                                    curr_seg_list[-1].n_iter, curr_seg_list[-1].seg_id
+                                )
+                            except AttributeError:
+                                break
+                            com_seg_list.append(com_seg_par)
+                            com_key_list.append(com_seg_par_key)
+                            curr_seg_list.append(curr_seg_par)
+                            curr_key_list.append(curr_seg_par_key)
                         for j in curr_key_list:
                             if j in com_key_list:
                                 not_already_present = False
@@ -169,13 +195,28 @@ if __name__ == '__main__':
         v1 = '{@[1]}'
         v2 = '{@[2]}'
         v3 = '{@[3]}'
-        tooltip_str = f'Iteration: {v1}<br/>Segment ID: {v2}<br/>Probability: {v3} ({prob_unit})<br/>Pcoord:'
+        tooltip_str = (
+            f'Iteration: {v1}<br/>Segment ID: {v2}<br/>Probability: {v3} ({prob_unit})<br/>Pcoord:<br/>Frame: {pcoord_frame}'
+        )
         for i in range(pcoord_num_dim):
             vn = '{' + f'@[{i + 4}]' + '}'
             tooltip_str += f'<br/>    Dimension {i}: {vn}'
         if (color_by == 'Correlation') or (color_by == 'Parents'):
             vc = '{' + f'@[{color_num}]' + '}'
             tooltip_str += f'<br/>Coloring Group: {vc}'
+        if color_by == 'Auxdata':
+            vc = '{' + f'@[{color_num}]' + '}'
+            tooltip_str += f'<br/>{auxdata_colorby} '
+            if auxdata_extra_color_dims:
+                auxdata_extra_color_dims_first_iter = True
+                for i in auxdata_extra_color_dims:
+                    if auxdata_extra_color_dims_first_iter:
+                        tooltip_str += f'({i}'
+                        auxdata_extra_color_dims_first_iter = False
+                    else:
+                        tooltip_str += f',{i}'
+                tooltip_str += '):'
+            tooltip_str += f'<br/>    Frame: {auxdata_frame}<br/>    Value: {vc}'
         colors = []
         color_range = np.arange(0.0, 1.005, 0.01)
         for i in color_range:
@@ -208,7 +249,5 @@ if __name__ == '__main__':
                 'tooltip': {'formatter': tooltip_str},
                 'series': series,
             },
-            width='stretch',
-            height='stretch',
         )
     traj_tree.close()
