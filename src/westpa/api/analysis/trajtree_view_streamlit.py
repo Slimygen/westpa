@@ -14,20 +14,43 @@ def convert_prob(weight, temperature, prob_unit):
     return weight
 
 
+def set_rerun_layout_to_true():
+    st.session_state.rerun_layout = True
+
+
 # {SegmentPointer(n_iter=1, seg_id=0): (912.2, 666.0), SegmentPointer(n_iter=1, seg_id=1): (6011.2, 666.0)
 
 if __name__ == '__main__':
     st.set_page_config(layout='wide')
     traj_tree = we.TrajectoryTree(sys.argv[1], load_auxdata=True)
     render_tree = st.sidebar.button('Render Tree')
-    final_iteration = st.sidebar.number_input('Final Iteration', min_value=1, max_value=traj_tree.n_iters, value=traj_tree.n_iters)
+    if not hasattr(st.session_state, 'rerun_layout'):
+        st.session_state['rerun_layout'] = True
     starting_iteration = st.sidebar.number_input(
-        'Starting Iteration', min_value=1, max_value=final_iteration, value=max(final_iteration - 9, 1)
+        'Initial Iteration',
+        min_value=1,
+        max_value=traj_tree.n_iters,
+        value=max(traj_tree.n_iters - 9, 1),
+        on_change=set_rerun_layout_to_true,
     )
-    iterations = [starting_iteration, final_iteration]
     offset = st.sidebar.number_input(
-        'Offset for Reading in Iterations', min_value=1, max_value=max(1, iterations[1] - iterations[0]), value=1
+        'Stride for Reading in Iterations',
+        min_value=1,
+        max_value=max(1, traj_tree.n_iters - starting_iteration),
+        value=1,
+        on_change=set_rerun_layout_to_true,
     )
+    max_final_iteration = (offset * ((traj_tree.n_iters - starting_iteration) // offset)) + starting_iteration
+    final_iteration = st.sidebar.number_input(
+        'Final Iteration',
+        min_value=starting_iteration,
+        max_value=max_final_iteration,
+        value=max_final_iteration,
+        step=offset,
+        on_change=set_rerun_layout_to_true,
+    )
+    print(st.session_state.rerun_layout)
+    iterations = [starting_iteration, final_iteration]
     pcoord_data = traj_tree.get_segment(1, 0).pcoord
     num_frames = len(pcoord_data)
     pcoord_num_dim = len(pcoord_data[-1])
@@ -66,26 +89,37 @@ if __name__ == '__main__':
             )
         color_num += pcoord_num_dim + 1
     prob_unit = st.sidebar.selectbox('Probability Unit', ['kcal/mol', 'kT', 'Weight'])
-    temperature = st.sidebar.number_input('Temperature', min_value=0.0, value=298.0)
+    if prob_unit == 'kcal/mol':
+        temperature = st.sidebar.number_input('Temperature', min_value=0.0, value=298.0)
     pcoord_frame = st.sidebar.selectbox('Sub Tau Frame to Display Pcoord Data', list(range(num_frames)), num_frames - 1)
-    if render_tree:
+    rerun_layout_ran = False
+    if render_tree and st.session_state.rerun_layout:
         prog_bar = st.progress(0, text='Loading Data From HDF5 File')
-        G = traj_tree.to_networkx(first_iter=iterations[0], last_iter=iterations[1], stride=offset, roots=None, copy=True)
+        st.session_state['G'] = traj_tree.to_networkx(
+            first_iter=iterations[0], last_iter=iterations[1], stride=offset, roots=None, copy=True
+        )
         prog_num = 0
-        total_num = float(len(G.edges) + len(G.nodes))
-        if not G.edges:
-            total_num += len(G.nodes)
-            for i in G.nodes:
+        total_num = float(len(st.session_state.G.edges) + len(st.session_state.G.nodes))
+        if not st.session_state.G.edges:
+            total_num += len(st.session_state.G.nodes)
+            for i in st.session_state.G.nodes:
                 curr_seg = traj_tree.get_segment(i.n_iter, i.seg_id)
                 parent_seg = traj_tree.parent(curr_seg, offset)
                 if parent_seg:
                     parent_key = we.analysis.trajtree.SegmentPointer(parent_seg.n_iter, parent_seg.seg_id)
-                    if parent_key in G.nodes:
-                        G.add_edge(i, parent_key)
+                    if parent_key in st.session_state.G.nodes:
+                        st.session_state.G.add_edge(i, parent_key)
                         total_num += 1
                 prog_num += 1
                 prog_bar.progress(prog_num / total_num, text='Loading Data From HDF5 File')
-        layout = nx.nx_pydot.pydot_layout(G, prog='dot')
+        st.session_state['layout'] = nx.nx_pydot.pydot_layout(st.session_state.G, prog='dot')
+        st.session_state.rerun_layout = False
+        rerun_layout_ran = True
+    if render_tree:
+        if not rerun_layout_ran:
+            prog_bar = st.progress(0, text='Loading Data From HDF5 File')
+            prog_num = 0
+            total_num = float(len(st.session_state.G.edges) + len(st.session_state.G.nodes))
         series = []
         data_dict = {}
         lowest_color_value = 0.0
@@ -96,7 +130,7 @@ if __name__ == '__main__':
             color_lists = [[]]
             parent_list = []
         first_iter = True
-        for key, value in layout.items():
+        for key, value in st.session_state.layout.items():
             curr_seg = traj_tree.get_segment(key.n_iter, key.seg_id)
             prob = convert_prob(curr_seg.weight, temperature, prob_unit)
             pcoord_list = [float(i) for i in curr_seg.pcoord[pcoord_frame]]
@@ -183,7 +217,7 @@ if __name__ == '__main__':
             series.append({'type': 'scatter', 'z': 3, 'colorby': 'data', 'color': 'black', 'data': [data_dict[key]]})
             prog_num += 1
             prog_bar.progress(prog_num / total_num, text='Loading Data From HDF5 File')
-        for i in G.edges:
+        for i in st.session_state.G.edges:
             series.append({'type': 'line', 'z': 2, 'colorby': 'data', 'color': 'black', 'data': [data_dict[i[0]], data_dict[i[1]]]})
             prog_num += 1
             prog_bar.progress(prog_num / total_num, text='Loading Data From HDF5 File')
