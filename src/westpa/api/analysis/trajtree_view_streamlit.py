@@ -91,6 +91,8 @@ if __name__ == '__main__':
     prob_unit = st.sidebar.selectbox('Probability Unit', ['kcal/mol', 'kT', 'Weight'])
     if prob_unit == 'kcal/mol':
         temperature = st.sidebar.number_input('Temperature', min_value=0.0, value=298.0)
+    else:
+        temperature = 298.0
     pcoord_frame = st.sidebar.selectbox('Sub Tau Frame to Display Pcoord Data', list(range(num_frames)), num_frames - 1)
     rerun_layout_ran = False
     if render_tree and st.session_state.rerun_layout:
